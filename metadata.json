@@ -1,0 +1,6 @@
+{
+  "name": "Van Setu",
+  "description": "Official bilingual (Gujarati + English) Forest Department Field Operations, GIS, Wildlife Monitoring & Enterprise RBAC platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.VanSetu" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/van_setu_forest_deep</item>
+    </style>
+    <style name="Theme.MyApplication" parent="Theme.VanSetu" />
+</resources>

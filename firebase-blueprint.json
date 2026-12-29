@@ -1,0 +1,166 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Forest Department officer profile with hierarchical orgPath and RBAC status",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "mobile": { "type": "string" },
+        "designation": { "type": "string" },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "STATE_ADMIN", "CIRCLE_ADMIN", "DIVISION_ADMIN", "RANGE_ADMIN", "ROUND_ADMIN", "BEAT_USER"] },
+        "adminStatus": { "type": "string", "enum": ["approved", "pending", "rejected"] },
+        "verified": { "type": "boolean" },
+        "countryId": { "type": "string" },
+        "stateId": { "type": "string" },
+        "circleId": { "type": "string" },
+        "divisionId": { "type": "string" },
+        "rangeId": { "type": "string" },
+        "roundId": { "type": "string" },
+        "beatId": { "type": "string" },
+        "grantedScopesJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "email", "displayName", "role", "adminStatus", "verified", "createdAt", "updatedAt"]
+    },
+    "CrossAreaRequest": {
+      "title": "CrossAreaRequest",
+      "description": "Request for temporary or permanent access to another forest administrative area",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "requesterEmail": { "type": "string" },
+        "targetOrgPath": { "type": "string" },
+        "accessType": { "type": "string", "enum": ["VIEW_ONLY", "FULL_ACCESS"] },
+        "durationType": { "type": "string", "enum": ["PERMANENT", "TEMPORARY"] },
+        "expiresAtMillis": { "type": "integer" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "requesterName", "targetOrgPath", "accessType", "durationType", "status", "createdAt", "updatedAt"]
+    },
+    "OrgNode": {
+      "title": "OrgNode",
+      "description": "Forest Department hierarchy node (COUNTRY to BEAT)",
+      "type": "object",
+      "properties": {
+        "level": { "type": "string", "enum": ["COUNTRY", "STATE", "CIRCLE", "DIVISION", "RANGE", "ROUND", "BEAT"] },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "gujaratiName": { "type": "string" },
+        "parentCode": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["level", "code", "name", "createdBy", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and RBAC audit trail",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "action", "details", "createdAt"]
+    },
+    "RolePasswordSetting": {
+      "title": "RolePasswordSetting",
+      "description": "SHA-256 hashed 4-digit PINs per role",
+      "type": "object",
+      "properties": {
+        "hashes": { "type": "object" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hashes", "updatedBy", "updatedAt"]
+    },
+    "FieldRegisterEntry": {
+      "title": "FieldRegisterEntry",
+      "description": "Field register record for Encroachment, Rescue, Maraan, Wildlife Observation, or Custom register",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "officerName": { "type": "string" },
+        "registerType": { "type": "string" },
+        "title": { "type": "string" },
+        "notes": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "beat": { "type": "string" },
+        "round": { "type": "string" },
+        "range": { "type": "string" },
+        "division": { "type": "string" },
+        "circle": { "type": "string" },
+        "state": { "type": "string" },
+        "status": { "type": "string" },
+        "matrixSummary": { "type": "string" },
+        "customFieldsJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "registerType", "title", "status", "createdAt", "updatedAt"]
+    },
+    "PatrolTrack": {
+      "title": "PatrolTrack",
+      "description": "GPS patrol track recorded in field operations",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "officerName": { "type": "string" },
+        "title": { "type": "string" },
+        "mode": { "type": "string" },
+        "distanceMeters": { "type": "number" },
+        "durationSeconds": { "type": "integer" },
+        "pointsJson": { "type": "string" },
+        "beat": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "mode", "createdAt", "updatedAt"]
+    },
+    "OperationalRecord": {
+      "title": "OperationalRecord",
+      "description": "Generic synced forest record for Diaries, Attendance, PBR, Lions, Water Points, Naka, POR, SOS, Custom Registers",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "module": { "type": "string" },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "status": { "type": "string" },
+        "payloadJson": { "type": "string" },
+        "beat": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "module", "title", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Officer user profiles" },
+    "/enterprise_users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Enterprise RBAC directory" },
+    "/app_user_access/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Pending and approved admin access records" },
+    "/cross_area_requests/{requestId}": { "schema": { "$ref": "#/entities/CrossAreaRequest" }, "description": "Cross-area access requests" },
+    "/org_hierarchy/{nodeId}": { "schema": { "$ref": "#/entities/OrgNode" }, "description": "Organization tree nodes" },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable RBAC audit trail" },
+    "/settings/{settingId}": { "schema": { "$ref": "#/entities/RolePasswordSetting" }, "description": "Role PIN hashes and settings" },
+    "/field_registers/{entryId}": { "schema": { "$ref": "#/entities/FieldRegisterEntry" }, "description": "Official field registers" },
+    "/patrol_tracks/{trackId}": { "schema": { "$ref": "#/entities/PatrolTrack" }, "description": "GPS patrol tracks" },
+    "/khodiyarroundfieldapp/{recordId}": { "schema": { "$ref": "#/entities/OperationalRecord" }, "description": "Legacy-compatible operational records" }
+  }
+}

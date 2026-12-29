@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="gu">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Van Setu Register Map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; width: 100%; background: #0B3624; font-family: sans-serif; overflow: hidden; }
+    #map { width: 100%; height: 100%; min-height: 420px; background: #0E1712; }
+    .filter-bar {
+      position: absolute; top: 10px; left: 10px; right: 56px; z-index: 1000;
+      display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px;
+      scrollbar-width: none;
+    }
+    .filter-bar::-webkit-scrollbar { display: none; }
+    .chip {
+      background: rgba(11, 54, 36, 0.92); color: #F5F1E1; border: 1px solid #D4AF37;
+      border-radius: 18px; padding: 6px 12px; font-size: 12px; font-weight: 600;
+      white-space: nowrap; cursor: pointer;
+    }
+    .chip.active { background: #D4AF37; color: #0B3624; }
+    .controls {
+      position: absolute; right: 10px; top: 56px; z-index: 1000;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .ctrl-btn {
+      width: 42px; height: 42px; border-radius: 21px;
+      background: #0B3624; color: #EBD17E; border: 1.5px solid #D4AF37;
+      font-size: 18px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.4); cursor: pointer;
+    }
+    .leaflet-popup-content-wrapper { background: #0B3624; color: #F5F1E1; border: 1px solid #D4AF37; border-radius: 12px; }
+    .leaflet-popup-tip { background: #0B3624; }
+    .popup-btn {
+      display: inline-block; margin-top: 6px; margin-right: 6px;
+      padding: 5px 10px; border-radius: 8px; background: #D4AF37; color: #0B3624;
+      font-size: 11px; font-weight: 700; text-decoration: none; border: none; cursor: pointer;
+    }
+    .popup-btn.secondary { background: transparent; color: #EBD17E; border: 1px solid #D4AF37; }
+    .watermark {
+      position: absolute; left: 10px; bottom: 10px; z-index: 900;
+      background: rgba(11, 54, 36, 0.85); color: #EBD17E; border: 1px solid rgba(212,175,55,0.5);
+      padding: 4px 8px; border-radius: 6px; font-size: 10px; font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="filter-bar">
+    <button class="chip active" onclick="filterPins('ALL', this)">બધા</button>
+    <button class="chip" onclick="filterPins('ENCROACHMENT', this)">હદબાણ</button>
+    <button class="chip" onclick="filterPins('RESCUE', this)">રેસ્ક્યુ</button>
+    <button class="chip" onclick="filterPins('MARAAN', this)">મારણ</button>
+    <button class="chip" onclick="filterPins('WILDLIFE_OBSERVATION', this)">અવલોકન</button>
+  </div>
+  <div class="controls">
+    <button class="ctrl-btn" title="Locate" onclick="locateCenter()">◎</button>
+    <button class="ctrl-btn" title="Zoom In" onclick="map.zoomIn()">+</button>
+    <button class="ctrl-btn" title="Zoom Out" onclick="map.zoomOut()">−</button>
+    <button class="ctrl-btn" title="Fit All" onclick="fitAll()">⤢</button>
+  </div>
+  <div class="watermark">Van Setu • Satellite GIS</div>
+  <script>
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, function(m) {
+        return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m];
+      });
+    }
+    var map = L.map('map', { zoomControl: false }).setView([21.1243, 70.8242], 12);
+    var satellite = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', { maxZoom: 20, attribution: 'Google Satellite' });
+    var osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: 'OSM' });
+    satellite.on('tileerror', function() { if (!map.hasLayer(osm)) { osm.addTo(map); } });
+    satellite.addTo(map);
+
+    var markersGroup = L.layerGroup().addTo(map);
+    var allPins = [];
+    var activeFilter = 'ALL';
+    var colorMap = {
+      'ENCROACHMENT': '#C62828',
+      'RESCUE': '#EF6C00',
+      'MARAAN': '#8E24AA',
+      'WILDLIFE_OBSERVATION': '#2E7D32',
+      'CUSTOM': '#D4AF37'
+    };
+
+    function renderPins() {
+      markersGroup.clearLayers();
+      var bounds = [];
+      allPins.forEach(function(p) {
+        if (activeFilter !== 'ALL' && p.type !== activeFilter) return;
+        if (typeof p.lat !== 'number' || typeof p.lng !== 'number') return;
+        var col = colorMap[p.type] || '#D4AF37';
+        var m = L.circleMarker([p.lat, p.lng], {
+          radius: 9, fillColor: col, color: '#FFFFFF', weight: 2, opacity: 1, fillOpacity: 0.92
+        }).addTo(markersGroup);
+        var html = '<div><strong style="color:#EBD17E">' + escapeHtml(p.title) + '</strong>' +
+          '<div style="font-size:11px;margin-top:3px;">' + escapeHtml(p.typeLabel || p.type) + ' • ' + escapeHtml(p.beat || '') + '</div>' +
+          '<div style="font-size:10px;opacity:0.85;">' + p.lat.toFixed(5) + ', ' + p.lng.toFixed(5) + '</div>' +
+          '<button class="popup-btn" onclick="openDetail(\'' + escapeHtml(p.id) + '\')">વિગત જુઓ</button>' +
+          '<button class="popup-btn secondary" onclick="openMaps(' + p.lat + ',' + p.lng + ')">Google Maps રસ્તો</button></div>';
+        m.bindPopup(html);
+        bounds.push([p.lat, p.lng]);
+      });
+      if (bounds.length > 0) {
+        map.fitBounds(bounds, { padding: [52, 52], maxZoom: 15 });
+      }
+    }
+
+    function filterPins(type, el) {
+      activeFilter = type;
+      document.querySelectorAll('.chip').forEach(function(c) { c.classList.remove('active'); });
+      if (el) el.classList.add('active');
+      renderPins();
+    }
+    function fitAll() { renderPins(); }
+    function locateCenter() {
+      if (window.VanSetuBridge && window.VanSetuBridge.onLocateRequested) {
+        window.VanSetuBridge.onLocateRequested();
+      } else {
+        map.setView([21.1243, 70.8242], 13);
+      }
+    }
+    function openDetail(id) {
+      if (window.VanSetuBridge && window.VanSetuBridge.onOpenDetail) window.VanSetuBridge.onOpenDetail(id);
+    }
+    function openMaps(lat, lng) {
+      if (window.VanSetuBridge && window.VanSetuBridge.onOpenDirections) window.VanSetuBridge.onOpenDirections(lat, lng);
+    }
+    window.setRegisterPins = function(pinsJson) {
+      try {
+        allPins = typeof pinsJson === 'string' ? JSON.parse(pinsJson) : pinsJson;
+        renderPins();
+      } catch (e) {}
+    };
+    window.focusLocation = function(lat, lng) {
+      map.setView([lat, lng], 15);
+    };
+    [150, 300, 650].forEach(function(ms) { setTimeout(function() { map.invalidateSize(); }, ms); });
+  </script>
+</body>
+</html>

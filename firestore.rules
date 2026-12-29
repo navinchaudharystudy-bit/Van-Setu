@@ -1,0 +1,410 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        (
+          request.auth.token.email_verified == true &&
+          request.auth.token.email in [
+            'navinbhaichaudhary4185@gmail.com',
+            'navinbhaichaudhary108@gmail.com'
+          ]
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isTimestampValid(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidRole(role) {
+      return role in [
+        'SUPER_ADMIN',
+        'STATE_ADMIN',
+        'CIRCLE_ADMIN',
+        'DIVISION_ADMIN',
+        'RANGE_ADMIN',
+        'ROUND_ADMIN',
+        'BEAT_USER'
+      ];
+    }
+
+    function isValidAdminStatus(status) {
+      return status in ['approved', 'pending', 'rejected'];
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.email is string && data.email.size() > 0 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 120 &&
+        (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 20)) &&
+        (!('designation' in data) || (data.designation is string && data.designation.size() <= 80)) &&
+        isValidRole(data.role) &&
+        isValidAdminStatus(data.adminStatus) &&
+        data.verified is bool &&
+        (!('countryId' in data) || (data.countryId is string && data.countryId.size() <= 40)) &&
+        (!('stateId' in data) || (data.stateId is string && data.stateId.size() <= 60)) &&
+        (!('circleId' in data) || (data.circleId is string && data.circleId.size() <= 80)) &&
+        (!('divisionId' in data) || (data.divisionId is string && data.divisionId.size() <= 80)) &&
+        (!('rangeId' in data) || (data.rangeId is string && data.rangeId.size() <= 80)) &&
+        (!('roundId' in data) || (data.roundId is string && data.roundId.size() <= 80)) &&
+        (!('beatId' in data) || (data.beatId is string && data.beatId.size() <= 80)) &&
+        (!('grantedScopesJson' in data) || (data.grantedScopesJson is string && data.grantedScopesJson.size() <= 8000)) &&
+        isTimestampValid(data.createdAt) &&
+        isTimestampValid(data.updatedAt);
+    }
+
+    function isSafeSelfRoleOnCreate(data) {
+      return isSuperAdmin() ||
+        (data.role == 'BEAT_USER' && data.adminStatus == 'approved' && data.verified == true) ||
+        (data.role != 'SUPER_ADMIN' && data.adminStatus == 'pending' && data.verified == false);
+    }
+
+    function isValidCrossAreaRequest(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.requesterName is string && data.requesterName.size() > 0 && data.requesterName.size() <= 120 &&
+        (!('requesterEmail' in data) || (data.requesterEmail is string && data.requesterEmail.size() <= 200)) &&
+        data.targetOrgPath is string && data.targetOrgPath.size() > 0 && data.targetOrgPath.size() <= 300 &&
+        data.accessType in ['VIEW_ONLY', 'FULL_ACCESS'] &&
+        data.durationType in ['PERMANENT', 'TEMPORARY'] &&
+        (!('expiresAtMillis' in data) || data.expiresAtMillis is int) &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 500)) &&
+        data.status in ['pending', 'approved', 'rejected', 'revoked'] &&
+        isTimestampValid(data.createdAt) &&
+        isTimestampValid(data.updatedAt);
+    }
+
+    function isValidOrgNode(data) {
+      return data.level in ['COUNTRY', 'STATE', 'CIRCLE', 'DIVISION', 'RANGE', 'ROUND', 'BEAT'] &&
+        data.code is string && data.code.size() > 0 && data.code.size() <= 60 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+        (!('gujaratiName' in data) || (data.gujaratiName is string && data.gujaratiName.size() <= 120)) &&
+        (!('parentCode' in data) || (data.parentCode is string && data.parentCode.size() <= 60)) &&
+        data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 128 &&
+        isTimestampValid(data.createdAt);
+    }
+
+    function isValidAuditLog(data) {
+      return data.actorUid is string && data.actorUid.size() > 0 && data.actorUid.size() <= 128 &&
+        (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 120)) &&
+        (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 200)) &&
+        data.action is string && data.action.size() > 0 && data.action.size() <= 120 &&
+        (!('targetUid' in data) || (data.targetUid is string && data.targetUid.size() <= 128)) &&
+        data.details is string && data.details.size() <= 1000 &&
+        isTimestampValid(data.createdAt);
+    }
+
+    function isValidRolePasswordSetting(data) {
+      return data.hashes is map && data.hashes.size() <= 20 &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 128 &&
+        isTimestampValid(data.updatedAt);
+    }
+
+    function isValidFieldRegisterEntry(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        (!('officerName' in data) || (data.officerName is string && data.officerName.size() <= 120)) &&
+        data.registerType is string && data.registerType.size() > 0 && data.registerType.size() <= 60 &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000)) &&
+        (!('latitude' in data) || data.latitude is number) &&
+        (!('longitude' in data) || data.longitude is number) &&
+        (!('accuracyMeters' in data) || data.accuracyMeters is number) &&
+        (!('beat' in data) || (data.beat is string && data.beat.size() <= 80)) &&
+        (!('round' in data) || (data.round is string && data.round.size() <= 80)) &&
+        (!('range' in data) || (data.range is string && data.range.size() <= 80)) &&
+        (!('division' in data) || (data.division is string && data.division.size() <= 80)) &&
+        (!('circle' in data) || (data.circle is string && data.circle.size() <= 80)) &&
+        (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
+        data.status is string && data.status.size() > 0 && data.status.size() <= 60 &&
+        (!('matrixSummary' in data) || (data.matrixSummary is string && data.matrixSummary.size() <= 1000)) &&
+        (!('customFieldsJson' in data) || (data.customFieldsJson is string && data.customFieldsJson.size() <= 4000)) &&
+        isTimestampValid(data.createdAt) &&
+        isTimestampValid(data.updatedAt);
+    }
+
+    function isValidPatrolTrack(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        (!('officerName' in data) || (data.officerName is string && data.officerName.size() <= 120)) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+        data.mode is string && data.mode.size() > 0 && data.mode.size() <= 40 &&
+        (!('distanceMeters' in data) || data.distanceMeters is number) &&
+        (!('durationSeconds' in data) || data.durationSeconds is int) &&
+        (!('pointsJson' in data) || (data.pointsJson is string && data.pointsJson.size() <= 50000)) &&
+        (!('beat' in data) || (data.beat is string && data.beat.size() <= 80)) &&
+        isTimestampValid(data.createdAt) &&
+        isTimestampValid(data.updatedAt);
+    }
+
+    function isValidOperationalRecord(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.module is string && data.module.size() > 0 && data.module.size() <= 60 &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+        (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 300)) &&
+        data.status is string && data.status.size() > 0 && data.status.size() <= 60 &&
+        (!('payloadJson' in data) || (data.payloadJson is string && data.payloadJson.size() <= 10000)) &&
+        (!('beat' in data) || (data.beat is string && data.beat.size() <= 80)) &&
+        (!('latitude' in data) || data.latitude is number) &&
+        (!('longitude' in data) || data.longitude is number) &&
+        isTimestampValid(data.createdAt) &&
+        isTimestampValid(data.updatedAt);
+    }
+
+    // Admin marker collection (managed only in console or by Super Admin)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow write: if isSuperAdmin();
+    }
+
+    // /users/{userId}
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'email', 'displayName', 'role', 'adminStatus', 'verified', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'email', 'displayName', 'mobile', 'designation', 'role', 'adminStatus', 'verified',
+          'countryId', 'stateId', 'circleId', 'divisionId', 'rangeId', 'roundId', 'beatId',
+          'grantedScopesJson', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserProfile(incoming()) &&
+        isSafeSelfRoleOnCreate(incoming());
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isSuperAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'mobile', 'designation', 'countryId', 'stateId', 'circleId',
+              'divisionId', 'rangeId', 'roundId', 'beatId', 'role', 'adminStatus', 'verified', 'updatedAt'
+            ]) &&
+            (
+              (incoming().role == existing().role && incoming().adminStatus == existing().adminStatus && incoming().verified == existing().verified) ||
+              (incoming().role == 'BEAT_USER' && incoming().adminStatus == 'approved' && incoming().verified == true) ||
+              (incoming().role != 'SUPER_ADMIN' && incoming().adminStatus == 'pending' && incoming().verified == false)
+            )
+          )
+        );
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // /enterprise_users/{userId}
+    match /enterprise_users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'email', 'displayName', 'role', 'adminStatus', 'verified', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'email', 'displayName', 'mobile', 'designation', 'role', 'adminStatus', 'verified',
+          'countryId', 'stateId', 'circleId', 'divisionId', 'rangeId', 'roundId', 'beatId',
+          'grantedScopesJson', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserProfile(incoming()) &&
+        isSafeSelfRoleOnCreate(incoming());
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isSuperAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'mobile', 'designation', 'countryId', 'stateId', 'circleId',
+              'divisionId', 'rangeId', 'roundId', 'beatId', 'role', 'adminStatus', 'verified', 'updatedAt'
+            ]) &&
+            (
+              (incoming().role == existing().role && incoming().adminStatus == existing().adminStatus && incoming().verified == existing().verified) ||
+              (incoming().role == 'BEAT_USER' && incoming().adminStatus == 'approved' && incoming().verified == true) ||
+              (incoming().role != 'SUPER_ADMIN' && incoming().adminStatus == 'pending' && incoming().verified == false)
+            )
+          )
+        );
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // /app_user_access/{userId}
+    match /app_user_access/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'email', 'displayName', 'role', 'adminStatus', 'verified', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'email', 'displayName', 'mobile', 'designation', 'role', 'adminStatus', 'verified',
+          'countryId', 'stateId', 'circleId', 'divisionId', 'rangeId', 'roundId', 'beatId',
+          'grantedScopesJson', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserProfile(incoming()) &&
+        (isSuperAdmin() || (incoming().role != 'SUPER_ADMIN' && incoming().adminStatus == 'pending' && incoming().verified == false));
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isSuperAdmin();
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // /cross_area_requests/{requestId}
+    match /cross_area_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow create: if isValidId(requestId) &&
+        isSignedIn() &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().keys().hasAll(['userId', 'requesterName', 'targetOrgPath', 'accessType', 'durationType', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'requesterName', 'requesterEmail', 'targetOrgPath', 'accessType', 'durationType', 'expiresAtMillis', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+        isValidCrossAreaRequest(incoming());
+      allow update: if isValidId(requestId) &&
+        isValidCrossAreaRequest(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isSuperAdmin();
+      allow delete: if isValidId(requestId) && isSuperAdmin();
+    }
+
+    // /org_hierarchy/{nodeId}
+    match /org_hierarchy/{nodeId} {
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(nodeId) &&
+        isSuperAdmin() &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['level', 'code', 'name', 'createdBy', 'createdAt']) &&
+        incoming().keys().hasOnly(['level', 'code', 'name', 'gujaratiName', 'parentCode', 'createdBy', 'createdAt']) &&
+        isValidOrgNode(incoming());
+      allow update: if isValidId(nodeId) &&
+        isValidOrgNode(incoming()) &&
+        isSuperAdmin();
+      allow delete: if isValidId(nodeId) && isSuperAdmin();
+    }
+
+    // /audit_logs/{logId} (immutable append-only trail)
+    match /audit_logs/{logId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if isValidId(logId) &&
+        isSignedIn() &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().keys().hasAll(['actorUid', 'action', 'details', 'createdAt']) &&
+        incoming().keys().hasOnly(['actorUid', 'actorName', 'actorEmail', 'action', 'targetUid', 'details', 'createdAt']) &&
+        isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // /settings/{settingId} (SHA-256 role passwords protected)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(settingId) &&
+        isSuperAdmin() &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().keys().hasAll(['hashes', 'updatedBy', 'updatedAt']) &&
+        incoming().keys().hasOnly(['hashes', 'updatedBy', 'updatedAt']) &&
+        isValidRolePasswordSetting(incoming());
+      allow update: if isValidId(settingId) &&
+        isValidRolePasswordSetting(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // /field_registers/{entryId}
+    match /field_registers/{entryId} {
+      allow get: if isValidId(entryId) && isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow create: if isValidId(entryId) &&
+        isSignedIn() &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'registerType', 'title', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'officerName', 'registerType', 'title', 'notes', 'latitude', 'longitude',
+          'accuracyMeters', 'beat', 'round', 'range', 'division', 'circle', 'state',
+          'status', 'matrixSummary', 'customFieldsJson', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidFieldRegisterEntry(incoming());
+      allow update: if isValidId(entryId) &&
+        isValidFieldRegisterEntry(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isSuperAdmin() ||
+          (existing().userId == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'title', 'notes', 'latitude', 'longitude', 'accuracyMeters', 'beat', 'round',
+             'range', 'division', 'circle', 'state', 'status', 'matrixSummary', 'customFieldsJson', 'updatedAt'
+           ]))
+        );
+      allow delete: if isValidId(entryId) && isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+    }
+
+    // /patrol_tracks/{trackId}
+    match /patrol_tracks/{trackId} {
+      allow get: if isValidId(trackId) && isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow create: if isValidId(trackId) &&
+        isSignedIn() &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'title', 'mode', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'officerName', 'title', 'mode', 'distanceMeters', 'durationSeconds', 'pointsJson', 'beat', 'createdAt', 'updatedAt']) &&
+        isValidPatrolTrack(incoming());
+      allow update: if isValidId(trackId) &&
+        isValidPatrolTrack(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (isSuperAdmin() || (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mode', 'distanceMeters', 'durationSeconds', 'pointsJson', 'beat', 'updatedAt'])));
+      allow delete: if isValidId(trackId) && isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+    }
+
+    // /khodiyarroundfieldapp/{recordId}
+    match /khodiyarroundfieldapp/{recordId} {
+      allow get: if isValidId(recordId) && isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow create: if isValidId(recordId) &&
+        isSignedIn() &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'module', 'title', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'module', 'title', 'subtitle', 'status', 'payloadJson', 'beat', 'latitude', 'longitude', 'createdAt', 'updatedAt']) &&
+        isValidOperationalRecord(incoming());
+      allow update: if isValidId(recordId) &&
+        isValidOperationalRecord(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (isSuperAdmin() || (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'status', 'payloadJson', 'beat', 'latitude', 'longitude', 'updatedAt'])));
+      allow delete: if isValidId(recordId) && isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+    }
+  }
+}
