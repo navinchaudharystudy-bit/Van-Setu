@@ -40,11 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.core.CrashStateHolder
 import com.example.data.ai.SpeciesAiRepository
 import com.example.data.local.VanSetuDatabase
 import com.example.data.model.OperationalModule
@@ -52,6 +52,10 @@ import com.example.data.model.OperationalRecord
 import com.example.data.preferences.UserPrefsStore
 import com.example.data.remote.VanSetuRepository
 import com.example.data.remote.attemptAutoSignIn
+import com.example.data.remote.isGoogleSignInConfigured
+import com.example.data.remote.safeCredentialManager
+import com.example.data.remote.safeCurrentUser
+import com.example.data.remote.safeFirebaseAuth
 import com.example.data.remote.signOutUser
 import com.example.ui.components.OfficialForestTopHeader
 import com.example.ui.screens.AuthScreen
@@ -76,9 +80,7 @@ import com.example.ui.theme.PureWhite
 import com.example.ui.theme.RoyalGold
 import com.example.ui.theme.VanSetuTheme
 import com.example.viewmodel.VanSetuViewModel
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 
 private data class NavDestination(val route: String, val label: String, val icon: ImageVector)
 
@@ -86,24 +88,49 @@ private data class NavDestination(val route: String, val label: String, val icon
 fun VanSetuApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) { safeCredentialManager(context) }
     val prefsStore = remember(context) { UserPrefsStore(context.applicationContext) }
-    val settings by prefsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = com.example.data.preferences.AppSettingsState())
+    val settings by prefsStore.settingsFlow.collectAsStateWithLifecycle(
+        initialValue = com.example.data.preferences.AppSettingsState()
+    )
+    val firebaseAuth = remember(context) { safeFirebaseAuth(context) }
+    val googleConfigured = remember(context) { isGoogleSignInConfigured(context) }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var currentUser by remember { mutableStateOf(safeCurrentUser(context)) }
+    var continueOffline by remember { mutableStateOf(false) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    DisposableEffect(firebaseAuth) {
+        if (firebaseAuth == null) {
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                try {
+                    currentUser = auth.currentUser
+                } catch (_: Throwable) {
+                    currentUser = null
+                }
+            }
+            try {
+                firebaseAuth.addAuthStateListener(listener)
+            } catch (_: Throwable) {
+                // Ignore listener registration errors if Auth is unavailable.
+            }
+            onDispose {
+                try {
+                    firebaseAuth.removeAuthStateListener(listener)
+                } catch (_: Throwable) {
+                    // Ignore cleanup errors.
+                }
+            }
+        }
     }
 
-    LaunchedEffect(Unit) {
-        if (currentUser == null) {
+    LaunchedEffect(googleConfigured) {
+        if (currentUser == null && googleConfigured) {
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                onAuthSuccess = { currentUser = safeCurrentUser(context) },
                 onUnauthenticated = {},
                 scope = scope
             )
@@ -113,16 +140,29 @@ fun VanSetuApp() {
     VanSetuTheme(darkTheme = settings.nightPatrolDarkMode) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             val user = currentUser
-            if (user == null) {
-                AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+            if (user == null && !continueOffline) {
+                AuthScreen(
+                    onAuthSuccess = {
+                        currentUser = safeCurrentUser(context)
+                    },
+                    onContinueOffline = {
+                        continueOffline = true
+                    }
+                )
             } else {
-                key(user.uid) {
+                val sessionKey = user?.uid ?: "offline_local"
+                key(sessionKey) {
                     AuthenticatedVanSetuShell(
-                        uid = user.uid,
+                        uid = sessionKey,
                         prefsStore = prefsStore,
                         onSignOut = {
-                            signOutUser(credentialManager, scope) {
-                                currentUser = null
+                            if (user != null) {
+                                signOutUser(credentialManager, scope) {
+                                    currentUser = null
+                                    continueOffline = false
+                                }
+                            } else {
+                                continueOffline = false
                             }
                         }
                     )
@@ -139,12 +179,21 @@ private fun AuthenticatedVanSetuShell(
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
+    val repo = remember(uid) {
+        try {
+            val db = VanSetuDatabase.getInstance(context.applicationContext)
+            VanSetuRepository(context.applicationContext, db.vanSetuDao())
+        } catch (t: Throwable) {
+            CrashStateHolder.report(t, title = "Database / Repository Startup Error")
+            null
+        }
+    }
+    if (repo == null) return
+
     val vm: VanSetuViewModel = viewModel(
         key = uid,
         factory = viewModelFactory {
             initializer {
-                val db = VanSetuDatabase.getInstance(context.applicationContext)
-                val repo = VanSetuRepository(context.applicationContext, db.vanSetuDao())
                 VanSetuViewModel(repo, prefsStore, SpeciesAiRepository())
             }
         }

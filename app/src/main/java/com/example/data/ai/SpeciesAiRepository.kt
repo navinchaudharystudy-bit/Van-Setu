@@ -135,9 +135,9 @@ class SpeciesAiRepository {
             Result.failure(Exception("AI species identification timed out. Please try again."))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Species identification failed", e)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Species identification failed", t)
+            Result.failure(t)
         }
     }
 }

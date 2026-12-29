@@ -25,6 +25,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,10 +48,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.remote.googleSignInSetupMessage
+import com.example.data.remote.isGoogleSignInConfigured
 import com.example.data.remote.onGoogleSignInClicked
+import com.example.data.remote.safeCredentialManager
 import com.example.ui.theme.BrassLight
 import com.example.ui.theme.CreamCanvas
 import com.example.ui.theme.ForestDeep
@@ -58,12 +61,20 @@ import com.example.ui.theme.HeaderEnglishSansFamily
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.RoyalGold
 import com.example.ui.theme.SosRed
+import com.example.ui.theme.WarningAmber
 
 @Composable
-fun AuthScreen(onAuthSuccess: () -> Unit) {
+fun AuthScreen(
+    onAuthSuccess: () -> Unit,
+    onContinueOffline: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) { safeCredentialManager(context) }
+    val googleConfigured = remember(context) { isGoogleSignInConfigured(context) }
+    val setupNotice = remember(context, googleConfigured) {
+        if (googleConfigured) null else googleSignInSetupMessage(context)
+    }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -153,9 +164,33 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(Modifier.height(22.dp))
+                    if (setupNotice != null) {
+                        Spacer(Modifier.height(14.dp))
+                        Surface(
+                            color = WarningAmber.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = setupNotice,
+                                color = ForestDeep,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier
+                                    .padding(10.dp)
+                                    .testTag("auth_setup_notice"),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(20.dp))
                     Button(
                         onClick = {
+                            if (!googleConfigured) {
+                                errorMessage = googleSignInSetupMessage(context)
+                                return@Button
+                            }
                             isLoading = true
                             errorMessage = null
                             onGoogleSignInClicked(
@@ -204,6 +239,25 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                             Text(
                                 text = "Google સાથે લોગિન કરો",
                                 style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+
+                    if (!googleConfigured || errorMessage != null) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onContinueOffline,
+                            shape = RoundedCornerShape(28.dp),
+                            border = BorderStroke(1.5.dp, ForestDeep),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("continue_offline_button")
+                        ) {
+                            Text(
+                                text = "ઓફલાઈન મોડમાં આગળ વધો (Offline Mode)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ForestDeep
                             )
                         }
                     }

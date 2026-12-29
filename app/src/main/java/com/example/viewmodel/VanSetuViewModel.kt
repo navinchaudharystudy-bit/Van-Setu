@@ -40,6 +40,7 @@ class VanSetuViewModel(
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettingsState> = prefsStore.settingsFlow
+        .catch { emit(AppSettingsState()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettingsState())
 
     private val _userProfile = MutableStateFlow<UserProfile?>(null)
@@ -48,7 +49,9 @@ class VanSetuViewModel(
     private val _showProfileSetup = MutableStateFlow(false)
     val showProfileSetup: StateFlow<Boolean> = _showProfileSetup.asStateFlow()
 
-    private val _syncMessage = MutableStateFlow("Cloud Sync Ready")
+    private val _syncMessage = MutableStateFlow(
+        if (repository.isCloudAvailable) "Cloud Sync Ready" else "Offline Mode Ready"
+    )
     val syncMessage: StateFlow<String> = _syncMessage.asStateFlow()
 
     private val _errorBanner = MutableStateFlow<String?>(null)
@@ -59,12 +62,15 @@ class VanSetuViewModel(
 
     // Offline-first Room Streams
     val registers: StateFlow<List<FieldRegisterEntry>> = repository.localRegistersFlow
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val tracks: StateFlow<List<PatrolTrack>> = repository.localTracksFlow
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val operationalRecords: StateFlow<List<OperationalRecord>> = repository.localAllOperationalFlow
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Super Admin & RBAC live streams
@@ -89,16 +95,39 @@ class VanSetuViewModel(
 
     private fun bootstrapSession() {
         viewModelScope.launch {
-            prefsStore.clearStalePendingCache()
-            val res = repository.fetchOrBootstrapUserProfile()
-            res.onSuccess { (profile, needsSetup) ->
-                _userProfile.value = profile
-                prefsStore.cacheProfile(profile, completed = !needsSetup)
-                if (needsSetup) _showProfileSetup.value = true
-                _syncMessage.value = if (profile.isSuperAdmin()) "Super Admin Synced" else "Synced • ${profile.beatId}"
-                startRealtimeSync(profile)
-            }.onFailure { err ->
-                _errorBanner.value = err.localizedMessage ?: "Failed to load profile."
+            try {
+                prefsStore.clearStalePendingCache()
+                if (!repository.isCloudAvailable) {
+                    val offlineProfile = repository.offlineFallbackProfile()
+                    _userProfile.value = offlineProfile
+                    prefsStore.cacheProfile(offlineProfile, completed = true)
+                    _syncMessage.value = "Offline Mode"
+                    return@launch
+                }
+                val res = repository.fetchOrBootstrapUserProfile()
+                res.onSuccess { (profile, needsSetup) ->
+                    _userProfile.value = profile
+                    prefsStore.cacheProfile(profile, completed = !needsSetup)
+                    if (needsSetup) _showProfileSetup.value = true
+                    _syncMessage.value = when {
+                        profile.id == "offline_local" -> "Offline Mode"
+                        profile.isSuperAdmin() -> "Super Admin Synced"
+                        else -> "Synced • ${profile.beatId}"
+                    }
+                    if (repository.isCloudAvailable) {
+                        startRealtimeSync(profile)
+                    }
+                }.onFailure { err ->
+                    _userProfile.value = repository.offlineFallbackProfile()
+                    _syncMessage.value = "Offline Mode"
+                    _errorBanner.value = err.localizedMessage ?: "Failed to load profile."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _userProfile.value = repository.offlineFallbackProfile()
+                _syncMessage.value = "Offline Mode"
+                _errorBanner.value = t.localizedMessage ?: "Running in offline mode."
             }
         }
     }

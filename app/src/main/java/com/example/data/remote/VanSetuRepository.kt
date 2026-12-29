@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.example.core.CryptoUtils
 import com.example.core.OperationType
@@ -20,8 +21,7 @@ import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.VanSetuConstants
 import com.example.data.model.encodeGrantedScopes
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -36,25 +36,71 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
+private const val REPO_TAG = "VanSetuRepository"
+
+private fun safeGetFirestore(context: Context): FirebaseFirestore? = try {
+    if (!safeEnsureFirebaseInitialized(context)) {
+        Log.w(REPO_TAG, "FirebaseApp unavailable; Firestore disabled (offline mode).")
+        null
+    } else {
+        val dbId = try {
+            context.applicationContext.getString(R.string.firestore_database_id).trim()
+        } catch (t: Throwable) {
+            Log.w(REPO_TAG, "firestore_database_id resource missing; trying default Firestore instance", t)
+            ""
+        }
+        if (dbId.isNotBlank()) {
+            FirebaseFirestore.getInstance(dbId)
+        } else {
+            FirebaseFirestore.getInstance()
+        }
+    }
+} catch (t: Throwable) {
+    Log.e(REPO_TAG, "Firestore initialization failed safely; continuing in offline mode", t)
+    null
+}
+
 class VanSetuRepository(
-    private val db: FirebaseFirestore,
-    private val dao: VanSetuDao
+    private val db: FirebaseFirestore?,
+    private val dao: VanSetuDao,
+    private val auth: FirebaseAuth? = safeFirebaseAuth()
 ) {
     constructor(context: Context, dao: VanSetuDao) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        ),
-        dao
+        db = safeGetFirestore(context.applicationContext),
+        dao = dao,
+        auth = safeFirebaseAuth(context.applicationContext)
     )
 
-    private val auth = Firebase.auth
+    val isCloudAvailable: Boolean
+        get() = db != null && try { auth?.currentUser != null } catch (_: Throwable) { false }
+
+    private fun requireDb(): FirebaseFirestore =
+        db ?: throw IllegalStateException("Cloud Firestore is unavailable (offline mode).")
 
     private fun requireUserId(): String =
-        auth.currentUser?.uid
-            ?: throw IllegalStateException("User must be signed in with Google.")
+        try {
+            auth?.currentUser?.uid
+        } catch (_: Throwable) {
+            null
+        } ?: throw IllegalStateException("User must be signed in with Google.")
 
     private fun isCurrentSuperAdmin(): Boolean =
-        VanSetuConstants.isSuperAdminEmail(auth.currentUser?.email)
+        try {
+            VanSetuConstants.isSuperAdminEmail(auth?.currentUser?.email)
+        } catch (_: Throwable) {
+            false
+        }
+
+    fun offlineFallbackProfile(): UserProfile = UserProfile(
+        id = "offline_local",
+        userId = "offline_local",
+        email = "",
+        displayName = "Van Setu Officer (Offline)",
+        designation = "Forest Officer",
+        role = UserRole.BEAT_USER.name,
+        adminStatus = "approved",
+        verified = true
+    )
 
     // --- Offline-first Room Streams ---
     val localRegistersFlow: Flow<List<FieldRegisterEntry>> = dao.observeRegisters().map { rows ->
@@ -106,14 +152,19 @@ class VanSetuRepository(
 
     // --- Auth Profile & RBAC Sync ---
     suspend fun fetchOrBootstrapUserProfile(): Result<Pair<UserProfile, Boolean>> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Unauthenticated"))
-        val email = auth.currentUser?.email.orEmpty()
-        val displayFallback = auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
+        val currentUser = try { auth?.currentUser } catch (_: Throwable) { null }
+        val firestore = db
+        if (currentUser == null || firestore == null) {
+            return Result.success(offlineFallbackProfile() to false)
+        }
+        val uid = currentUser.uid
+        val email = currentUser.email.orEmpty()
+        val displayFallback = currentUser.displayName?.takeIf { it.isNotBlank() }
             ?: if (VanSetuConstants.isSuperAdminEmail(email)) VanSetuConstants.OWNER_NAME else "Forest Officer"
         val isSuper = VanSetuConstants.isSuperAdminEmail(email)
         val path = "users/$uid"
         return try {
-            val snap = db.collection("users").document(uid).get().await()
+            val snap = firestore.collection("users").document(uid).get().await()
             if (snap.exists()) {
                 val existing = snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     ?: UserProfile(userId = uid, email = email, displayName = displayFallback)
@@ -199,6 +250,7 @@ class VanSetuRepository(
     }
 
     private suspend fun writeSuperAdminBootstrap(uid: String, email: String, profile: UserProfile) {
+        val firestore = db ?: return
         val now = FieldValue.serverTimestamp()
         val payload = mapOf(
             "userId" to uid,
@@ -220,9 +272,9 @@ class VanSetuRepository(
             "createdAt" to now,
             "updatedAt" to now
         )
-        db.collection("users").document(uid).set(payload).await()
-        db.collection("enterprise_users").document(uid).set(payload).await()
-        db.collection("app_user_access").document(uid).set(payload).await()
+        firestore.collection("users").document(uid).set(payload).await()
+        firestore.collection("enterprise_users").document(uid).set(payload).await()
+        firestore.collection("app_user_access").document(uid).set(payload).await()
     }
 
     suspend fun saveUserProfile(
@@ -238,8 +290,31 @@ class VanSetuRepository(
     ): Result<UserProfile> {
         var docPath = "users/unknown"
         return try {
-            val uid = requireUserId()
-            val email = auth.currentUser?.email.orEmpty()
+            val firestore = db
+            val currentUser = auth?.currentUser
+            if (firestore == null || currentUser == null) {
+                return Result.success(
+                    UserProfile(
+                        id = "offline_local",
+                        userId = "offline_local",
+                        email = "",
+                        displayName = displayName.trim().ifBlank { "Van Setu Officer (Offline)" },
+                        mobile = mobile.trim(),
+                        designation = designation.trim().ifBlank { "Forest Officer" },
+                        role = UserRole.BEAT_USER.name,
+                        adminStatus = "approved",
+                        verified = true,
+                        stateId = stateId.trim(),
+                        circleId = circleId.trim(),
+                        divisionId = divisionId.trim(),
+                        rangeId = rangeId.trim(),
+                        roundId = roundId.trim(),
+                        beatId = beatId.trim()
+                    )
+                )
+            }
+            val uid = currentUser.uid
+            val email = currentUser.email.orEmpty()
             val isSuper = VanSetuConstants.isSuperAdminEmail(email)
             val targetRole = if (isSuper) UserRole.SUPER_ADMIN else VanSetuConstants.roleForDesignation(designation)
             val isBeatGuard = targetRole == UserRole.BEAT_USER
@@ -247,7 +322,7 @@ class VanSetuRepository(
             val verified = isSuper || isBeatGuard
 
             docPath = "users/$uid"
-            val docRef = db.collection("users").document(uid)
+            val docRef = firestore.collection("users").document(uid)
             val exists = docRef.get().await().exists()
             val now = FieldValue.serverTimestamp()
 
@@ -270,7 +345,7 @@ class VanSetuRepository(
 
             if (exists) {
                 docRef.update(updatePayload).await()
-                val entRef = db.collection("enterprise_users").document(uid)
+                val entRef = firestore.collection("enterprise_users").document(uid)
                 if (entRef.get().await().exists()) {
                     entRef.update(updatePayload).await()
                 } else {
@@ -290,12 +365,12 @@ class VanSetuRepository(
                     "createdAt" to now
                 )
                 docRef.set(createPayload).await()
-                db.collection("enterprise_users").document(uid).set(createPayload).await()
+                firestore.collection("enterprise_users").document(uid).set(createPayload).await()
             }
 
             // CRITICAL: Only write app_user_access when user requests an admin role (never write pending for BEAT_USER).
             if (!isBeatGuard) {
-                val accessRef = db.collection("app_user_access").document(uid)
+                val accessRef = firestore.collection("app_user_access").document(uid)
                 if (!accessRef.get().await().exists()) {
                     val accessPayload = updatePayload + mapOf(
                         "userId" to uid,
@@ -343,12 +418,13 @@ class VanSetuRepository(
 
     // --- Real-time Field Registers ---
     fun observeRemoteRegisters(): Flow<List<FieldRegisterEntry>> = flow {
-        val uid = requireUserId()
+        val firestore = db ?: return@flow
+        val uid = auth?.currentUser?.uid ?: return@flow
         val path = "field_registers"
         val query = if (isCurrentSuperAdmin()) {
-            db.collection(path)
+            firestore.collection(path)
         } else {
-            db.collection(path).whereEqualTo("userId", uid)
+            firestore.collection(path).whereEqualTo("userId", uid)
         }
         emitAll(
             query.snapshots()
@@ -360,7 +436,7 @@ class VanSetuRepository(
                 .catch { error ->
                     val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fse == null && error is CancellationException) throw error
-                    if (auth.currentUser?.uid == uid) {
+                    if (auth?.currentUser?.uid == uid) {
                         handleFirestoreError(fse ?: error, OperationType.LIST, path)
                     }
                     throw error
@@ -371,12 +447,15 @@ class VanSetuRepository(
     suspend fun saveRegisterEntry(entry: FieldRegisterEntry): Result<Unit> {
         var docPath = "field_registers"
         return try {
-            val uid = requireUserId()
             val id = entry.id.ifBlank { "reg_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
-            val entity = entry.copy(id = id, userId = uid).toEntity(pendingSync = false)
+            val currentUid = try { auth?.currentUser?.uid } catch (_: Throwable) { null }
+            val entity = entry.copy(id = id, userId = currentUid ?: "offline_local").toEntity(pendingSync = currentUid == null || db == null)
             dao.upsertRegister(entity)
 
-            val docRef = db.collection("field_registers").document(id)
+            val firestore = db ?: return Result.failure(IllegalStateException("Saved offline; cloud sync unavailable."))
+            val uid = currentUid ?: return Result.failure(IllegalStateException("Saved offline; sign in to sync."))
+
+            val docRef = firestore.collection("field_registers").document(id)
             docPath = docRef.path
             val payload = mapOf(
                 "userId" to uid,
@@ -412,9 +491,10 @@ class VanSetuRepository(
     suspend fun deleteRegisterEntry(entryId: String): Result<Unit> {
         val docPath = "field_registers/$entryId"
         return try {
-            requireUserId()
             dao.deleteRegister(entryId)
-            db.collection("field_registers").document(entryId).delete().await()
+            val firestore = db ?: return Result.success(Unit)
+            if (auth?.currentUser == null) return Result.success(Unit)
+            firestore.collection("field_registers").document(entryId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -426,9 +506,10 @@ class VanSetuRepository(
 
     // --- GPS Patrol Tracks ---
     fun observeRemoteTracks(): Flow<List<PatrolTrack>> = flow {
-        val uid = requireUserId()
+        val firestore = db ?: return@flow
+        val uid = auth?.currentUser?.uid ?: return@flow
         val path = "patrol_tracks"
-        val query = if (isCurrentSuperAdmin()) db.collection(path) else db.collection(path).whereEqualTo("userId", uid)
+        val query = if (isCurrentSuperAdmin()) firestore.collection(path) else firestore.collection(path).whereEqualTo("userId", uid)
         emitAll(
             query.snapshots()
                 .map { snap ->
@@ -439,7 +520,7 @@ class VanSetuRepository(
                 .catch { error ->
                     val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fse == null && error is CancellationException) throw error
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, path)
+                    if (auth?.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, path)
                     throw error
                 }
         )
@@ -448,10 +529,12 @@ class VanSetuRepository(
     suspend fun savePatrolTrack(track: PatrolTrack): Result<Unit> {
         var docPath = "patrol_tracks"
         return try {
-            val uid = requireUserId()
             val id = track.id.ifBlank { "trk_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
-            dao.upsertTrack(track.copy(id = id, userId = uid).toEntity())
-            val docRef = db.collection("patrol_tracks").document(id)
+            val currentUid = try { auth?.currentUser?.uid } catch (_: Throwable) { null }
+            dao.upsertTrack(track.copy(id = id, userId = currentUid ?: "offline_local").toEntity())
+            val firestore = db ?: return Result.failure(IllegalStateException("Track saved offline; cloud sync unavailable."))
+            val uid = currentUid ?: return Result.failure(IllegalStateException("Track saved offline; sign in to sync."))
+            val docRef = firestore.collection("patrol_tracks").document(id)
             docPath = docRef.path
             val payload = mapOf(
                 "userId" to uid,
@@ -477,9 +560,10 @@ class VanSetuRepository(
 
     // --- Operational Records (khodiyarroundfieldapp) ---
     fun observeRemoteOperational(): Flow<List<OperationalRecord>> = flow {
-        val uid = requireUserId()
+        val firestore = db ?: return@flow
+        val uid = auth?.currentUser?.uid ?: return@flow
         val path = VanSetuConstants.LEGACY_ROOT_COLLECTION
-        val query = if (isCurrentSuperAdmin()) db.collection(path) else db.collection(path).whereEqualTo("userId", uid)
+        val query = if (isCurrentSuperAdmin()) firestore.collection(path) else firestore.collection(path).whereEqualTo("userId", uid)
         emitAll(
             query.snapshots()
                 .map { snap ->
@@ -490,7 +574,7 @@ class VanSetuRepository(
                 .catch { error ->
                     val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fse == null && error is CancellationException) throw error
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, path)
+                    if (auth?.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, path)
                     throw error
                 }
         )
@@ -499,10 +583,12 @@ class VanSetuRepository(
     suspend fun saveOperationalRecord(record: OperationalRecord): Result<Unit> {
         var docPath = VanSetuConstants.LEGACY_ROOT_COLLECTION
         return try {
-            val uid = requireUserId()
             val id = record.id.ifBlank { "op_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
-            dao.upsertSingleOperational(record.copy(id = id, userId = uid).toEntity())
-            val docRef = db.collection(VanSetuConstants.LEGACY_ROOT_COLLECTION).document(id)
+            val currentUid = try { auth?.currentUser?.uid } catch (_: Throwable) { null }
+            dao.upsertSingleOperational(record.copy(id = id, userId = currentUid ?: "offline_local").toEntity())
+            val firestore = db ?: return Result.failure(IllegalStateException("Record saved offline; cloud sync unavailable."))
+            val uid = currentUid ?: return Result.failure(IllegalStateException("Record saved offline; sign in to sync."))
+            val docRef = firestore.collection(VanSetuConstants.LEGACY_ROOT_COLLECTION).document(id)
             docPath = docRef.path
             val payload = mapOf(
                 "userId" to uid,
@@ -530,9 +616,10 @@ class VanSetuRepository(
     suspend fun deleteOperationalRecord(id: String): Result<Unit> {
         val docPath = "${VanSetuConstants.LEGACY_ROOT_COLLECTION}/$id"
         return try {
-            requireUserId()
             dao.deleteOperational(id)
-            db.collection(VanSetuConstants.LEGACY_ROOT_COLLECTION).document(id).delete().await()
+            val firestore = db ?: return Result.success(Unit)
+            if (auth?.currentUser == null) return Result.success(Unit)
+            firestore.collection(VanSetuConstants.LEGACY_ROOT_COLLECTION).document(id).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -553,10 +640,11 @@ class VanSetuRepository(
     ): Result<Unit> {
         var docPath = "cross_area_requests"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val email = auth.currentUser?.email.orEmpty()
+            val email = auth?.currentUser?.email.orEmpty()
             val id = "car_${UUID.randomUUID().toString().replace("-", "").take(14)}"
-            val docRef = db.collection("cross_area_requests").document(id)
+            val docRef = firestore.collection("cross_area_requests").document(id)
             docPath = docRef.path
             val payload = mapOf(
                 "userId" to uid,
@@ -584,29 +672,31 @@ class VanSetuRepository(
 
     // --- Super Admin Control Center APIs ---
     fun observeAllUsersForSuperAdmin(): Flow<List<UserProfile>> = flow {
-        val uid = requireUserId()
+        val firestore = db ?: return@flow
+        val uid = auth?.currentUser?.uid ?: return@flow
         if (!isCurrentSuperAdmin()) {
             emit(emptyList())
             return@flow
         }
         emitAll(
-            db.collection("users").snapshots()
+            firestore.collection("users").snapshots()
                 .map { it.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                 .catch { error ->
                     val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fse == null && error is CancellationException) throw error
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, "users")
+                    if (auth?.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, "users")
                     throw error
                 }
         )
     }
 
     fun observeCrossAreaRequestsForSuperAdmin(): Flow<List<CrossAreaRequest>> = flow {
-        val uid = requireUserId()
+        val firestore = db ?: return@flow
+        val uid = auth?.currentUser?.uid ?: return@flow
         val query = if (isCurrentSuperAdmin()) {
-            db.collection("cross_area_requests")
+            firestore.collection("cross_area_requests")
         } else {
-            db.collection("cross_area_requests").whereEqualTo("userId", uid)
+            firestore.collection("cross_area_requests").whereEqualTo("userId", uid)
         }
         emitAll(
             query.snapshots()
@@ -614,39 +704,41 @@ class VanSetuRepository(
                 .catch { error ->
                     val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fse == null && error is CancellationException) throw error
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, "cross_area_requests")
+                    if (auth?.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, "cross_area_requests")
                     throw error
                 }
         )
     }
 
     fun observeOrgHierarchy(): Flow<List<OrgNode>> = flow {
-        val uid = requireUserId()
+        val firestore = db ?: return@flow
+        val uid = auth?.currentUser?.uid ?: return@flow
         emitAll(
-            db.collection("org_hierarchy").snapshots()
+            firestore.collection("org_hierarchy").snapshots()
                 .map { it.toObjects(OrgNode::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                 .catch { error ->
                     val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fse == null && error is CancellationException) throw error
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, "org_hierarchy")
+                    if (auth?.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, "org_hierarchy")
                     throw error
                 }
         )
     }
 
     fun observeAuditLogs(): Flow<List<AuditLog>> = flow {
-        val uid = requireUserId()
+        val firestore = db ?: return@flow
+        val uid = auth?.currentUser?.uid ?: return@flow
         if (!isCurrentSuperAdmin()) {
             emit(emptyList())
             return@flow
         }
         emitAll(
-            db.collection("audit_logs").snapshots()
+            firestore.collection("audit_logs").snapshots()
                 .map { it.toObjects(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                 .catch { error ->
                     val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fse == null && error is CancellationException) throw error
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, "audit_logs")
+                    if (auth?.currentUser?.uid == uid) handleFirestoreError(fse ?: error, OperationType.LIST, "audit_logs")
                     throw error
                 }
         )
@@ -655,6 +747,7 @@ class VanSetuRepository(
     suspend fun approveOrRejectAdmin(targetUser: UserProfile, approve: Boolean): Result<Unit> {
         val path = "users/${targetUser.id}"
         return try {
+            val firestore = requireDb()
             requireUserId()
             val status = if (approve) "approved" else "rejected"
             val updates = mapOf(
@@ -662,10 +755,10 @@ class VanSetuRepository(
                 "verified" to approve,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.collection("users").document(targetUser.id).update(updates).await()
-            val entRef = db.collection("enterprise_users").document(targetUser.id)
+            firestore.collection("users").document(targetUser.id).update(updates).await()
+            val entRef = firestore.collection("enterprise_users").document(targetUser.id)
             if (entRef.get().await().exists()) entRef.update(updates).await()
-            val accRef = db.collection("app_user_access").document(targetUser.id)
+            val accRef = firestore.collection("app_user_access").document(targetUser.id)
             if (accRef.get().await().exists()) accRef.update(updates).await()
             logAudit(
                 action = if (approve) "ADMIN_APPROVED" else "ADMIN_REJECTED",
@@ -684,6 +777,7 @@ class VanSetuRepository(
     suspend fun updateUserRole(targetUid: String, newRole: UserRole): Result<Unit> {
         val path = "users/$targetUid"
         return try {
+            val firestore = requireDb()
             requireUserId()
             val updates = mapOf(
                 "role" to newRole.name,
@@ -691,7 +785,7 @@ class VanSetuRepository(
                 "verified" to true,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.collection("users").document(targetUid).update(updates).await()
+            firestore.collection("users").document(targetUid).update(updates).await()
             logAudit("ADMIN_ROLE_CHANGED", targetUid, "Updated role to ${newRole.name}")
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -705,13 +799,14 @@ class VanSetuRepository(
     suspend fun decideCrossAreaRequest(req: CrossAreaRequest, approve: Boolean): Result<Unit> {
         val path = "cross_area_requests/${req.id}"
         return try {
+            val firestore = requireDb()
             val actorUid = requireUserId()
             val status = if (approve) "approved" else "rejected"
-            db.collection("cross_area_requests").document(req.id).update(
+            firestore.collection("cross_area_requests").document(req.id).update(
                 mapOf("status" to status, "updatedAt" to FieldValue.serverTimestamp())
             ).await()
             if (approve) {
-                val userRef = db.collection("users").document(req.userId)
+                val userRef = firestore.collection("users").document(req.userId)
                 val userSnap = userRef.get().await()
                 val existingProfile = userSnap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 val scopes = existingProfile?.activeGrantedScopes()?.toMutableList() ?: mutableListOf()
@@ -747,9 +842,10 @@ class VanSetuRepository(
     suspend fun revokeCrossAreaScope(targetUser: UserProfile, orgPathToRemove: String): Result<Unit> {
         val path = "users/${targetUser.id}"
         return try {
+            val firestore = requireDb()
             requireUserId()
             val remaining = targetUser.activeGrantedScopes().filterNot { it.orgPath == orgPathToRemove }
-            db.collection("users").document(targetUser.id).update(
+            firestore.collection("users").document(targetUser.id).update(
                 mapOf(
                     "grantedScopesJson" to encodeGrantedScopes(remaining),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -768,9 +864,10 @@ class VanSetuRepository(
     suspend fun addOrgNode(level: String, code: String, name: String, gujaratiName: String, parentCode: String): Result<Unit> {
         var docPath = "org_hierarchy"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
             val id = "org_${code.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(50)}"
-            val docRef = db.collection("org_hierarchy").document(id)
+            val docRef = firestore.collection("org_hierarchy").document(id)
             docPath = docRef.path
             docRef.set(
                 mapOf(
@@ -796,12 +893,13 @@ class VanSetuRepository(
     suspend fun updateRolePin(roleKey: String, newPin4Digit: String): Result<Unit> {
         val docPath = "settings/rolePasswords"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
             require(newPin4Digit.length == 4 && newPin4Digit.all { it.isDigit() }) { "PIN must be 4 digits" }
             if (roleKey == "super_admin" && !isCurrentSuperAdmin()) {
                 return Result.failure(SecurityException("Only SUPER_ADMIN can change super_admin PIN."))
             }
-            val ref = db.collection("settings").document("rolePasswords")
+            val ref = firestore.collection("settings").document("rolePasswords")
             val snap = ref.get().await()
             val currentMap = (snap.data?.get("hashes") as? Map<*, *>)
                 ?.entries?.associate { it.key.toString() to it.value.toString() }
@@ -825,9 +923,10 @@ class VanSetuRepository(
 
     private suspend fun logAudit(action: String, targetUid: String, details: String) {
         try {
-            val user = auth.currentUser ?: return
+            val firestore = db ?: return
+            val user = auth?.currentUser ?: return
             val id = "log_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-            db.collection("audit_logs").document(id).set(
+            firestore.collection("audit_logs").document(id).set(
                 mapOf(
                     "actorUid" to user.uid,
                     "actorName" to (user.displayName ?: VanSetuConstants.OWNER_NAME).take(120),
@@ -838,7 +937,7 @@ class VanSetuRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // Audit trail write errors must not crash primary user action
         }
     }
