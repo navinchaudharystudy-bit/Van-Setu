@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "460900814807",
+    "project_id": "van-setu",
+    "storage_bucket": "van-setu.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:460900814807:android:cd4818c57fc0e3d2e10592",
+        "android_client_info": {
+          "package_name": "com.aistudio.vansetu.gjfdtk"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "460900814807-rksq1v1idffe15s075ffkhsio14c3969.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCjIqTnngjUp2VmuSZaaOzoIVFMri9vYo8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "460900814807-rksq1v1idffe15s075ffkhsio14c3969.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
